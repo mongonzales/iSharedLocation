@@ -1,0 +1,162 @@
+@page "/"
+@using iSharedLocation.Shared.DTOs
+@using iSharedLocation.Web.Services
+@inject LocationApiClient ApiClient
+@inject SessionCacheService CacheService
+@inject NavigationManager Navigation
+@rendermode InteractiveServer
+
+<PageTitle>iSharedLocation - Share Your Location</PageTitle>
+
+<div class="home">
+    <section class="hero">
+        <h1>Share Your Location</h1>
+        <p class="subtitle">Create a secure session and share your real-time location with anyone.</p>
+    </section>
+
+    <div class="cards">
+        <div class="card create-card">
+            <h2>Create Session</h2>
+            <div class="form-group">
+                <label for="sessionName">Session Name</label>
+                <input id="sessionName" @bind="sessionName" placeholder="e.g. Meet at the park" />
+            </div>
+            <div class="form-group">
+                <label for="creatorName">Your Name</label>
+                <input id="creatorName" @bind="creatorName" placeholder="e.g. Mon" />
+            </div>
+            <div class="form-group">
+                <label for="expiry">Expires In (minutes)</label>
+                <input id="expiry" type="number" @bind="expiresIn" min="5" max="1440" />
+            </div>
+            <button class="btn btn-primary" @onclick="CreateSession" disabled="@isCreating">
+                @(isCreating ? "Creating..." : "Create Session")
+            </button>
+            @if (!string.IsNullOrEmpty(createError))
+            {
+                <p class="error">@createError</p>
+            }
+        </div>
+
+        <div class="card join-card">
+            <h2>Join Session</h2>
+            <div class="form-group">
+                <label for="shareLink">Share Link or Token</label>
+                <input id="shareLink" @bind="joinToken" placeholder="Paste share link or token" />
+            </div>
+            <button class="btn btn-secondary" @onclick="JoinSession" disabled="@isJoining">
+                @(isJoining ? "Joining..." : "Join Session")
+            </button>
+            @if (!string.IsNullOrEmpty(joinError))
+            {
+                <p class="error">@joinError</p>
+            }
+        </div>
+    </div>
+
+    @if (cachedSessions.Any())
+    {
+        <section class="recent-sessions">
+            <h2>Recent Sessions</h2>
+            <div class="session-list">
+                @foreach (var session in cachedSessions)
+                {
+                    <div class="session-item" @onclick="() => GoToSession(session.SessionId)">
+                        <span class="session-name">@session.Name</span>
+                        <span class="session-date">@session.JoinedAt.ToLocalTime().ToString("MMM dd, HH:mm")</span>
+                    </div>
+                }
+            </div>
+        </section>
+    }
+</div>
+
+@code {
+    private string sessionName = "";
+    private string creatorName = "";
+    private int expiresIn = 60;
+    private string joinToken = "";
+    private string? createError;
+    private string? joinError;
+    private bool isCreating;
+    private bool isJoining;
+    private List<CachedSession> cachedSessions = [];
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            cachedSessions = await CacheService.GetCachedSessionsAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task CreateSession()
+    {
+        createError = null;
+        if (string.IsNullOrWhiteSpace(sessionName) || string.IsNullOrWhiteSpace(creatorName))
+        {
+            createError = "Please fill in all fields.";
+            return;
+        }
+
+        isCreating = true;
+        try
+        {
+            var result = await ApiClient.CreateSessionAsync(new CreateSessionRequest(sessionName, creatorName, expiresIn));
+            if (result?.Success == true && result.Data is not null)
+            {
+                await CacheService.SaveSessionAsync(result.Data.Id, result.Data.Token, result.Data.Name);
+                Navigation.NavigateTo($"/session/{result.Data.Id}");
+            }
+            else
+            {
+                createError = result?.Error ?? "Failed to create session.";
+            }
+        }
+        catch (Exception ex)
+        {
+            createError = $"Connection error: {ex.Message}";
+        }
+        finally
+        {
+            isCreating = false;
+        }
+    }
+
+    private async Task JoinSession()
+    {
+        joinError = null;
+        if (string.IsNullOrWhiteSpace(joinToken))
+        {
+            joinError = "Please enter a token or share link.";
+            return;
+        }
+
+        isJoining = true;
+        try
+        {
+            var token = joinToken.Contains('/') ? joinToken.Split('/').Last() : joinToken;
+            var result = await ApiClient.JoinByTokenAsync(token);
+            if (result?.Success == true && result.Data is not null)
+            {
+                await CacheService.SaveSessionAsync(result.Data.Id, result.Data.Token, result.Data.Name);
+                Navigation.NavigateTo($"/session/{result.Data.Id}");
+            }
+            else
+            {
+                joinError = result?.Error ?? "Session not found.";
+            }
+        }
+        catch (Exception ex)
+        {
+            joinError = $"Connection error: {ex.Message}";
+        }
+        finally
+        {
+            isJoining = false;
+        }
+    }
+
+    private void GoToSession(string sessionId) => Navigation.NavigateTo($"/session/{sessionId}");
+}

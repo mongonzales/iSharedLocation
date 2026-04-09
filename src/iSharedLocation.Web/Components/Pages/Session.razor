@@ -1,0 +1,256 @@
+@page "/session/{SessionId}"
+@using iSharedLocation.Shared.DTOs
+@using iSharedLocation.Web.Services
+@inject LocationApiClient ApiClient
+@inject SessionCacheService CacheService
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@rendermode InteractiveServer
+@implements IAsyncDisposable
+
+<PageTitle>Session - iSharedLocation</PageTitle>
+
+<div class="session-page">
+    @if (isLoading)
+    {
+        <div class="loading">
+            <div class="spinner"></div>
+            <p>Loading session...</p>
+        </div>
+    }
+    else if (session is null)
+    {
+        <div class="not-found">
+            <h2>Session Not Found</h2>
+            <p>This session may have expired or doesn't exist.</p>
+            <button class="btn btn-primary" @onclick='() => Navigation.NavigateTo("/")'>Go Home</button>
+        </div>
+    }
+    else
+    {
+        <div class="session-header">
+            <div class="session-info">
+                <h1>@session.Name</h1>
+                <div class="session-meta">
+                    <span class="badge @(session.IsActive ? "badge-active" : "badge-ended")">
+                        @(session.IsActive ? "Active" : "Ended")
+                    </span>
+                    <span class="meta-item">Created by @session.CreatorName</span>
+                    @if (session.ExpiresAt.HasValue)
+                    {
+                        <span class="meta-item">Expires @session.ExpiresAt.Value.ToLocalTime().ToString("MMM dd, HH:mm")</span>
+                    }
+                </div>
+            </div>
+            <div class="session-actions">
+                <button class="btn btn-sm btn-share" @onclick="CopyShareLink">
+                    @(copied ? "Copied!" : "Share Link")
+                </button>
+                <button class="btn btn-sm btn-locate" @onclick="SendMyLocation" disabled="@isSendingLocation">
+                    @(isSendingLocation ? "Sending..." : "Send My Location")
+                </button>
+            </div>
+        </div>
+
+        <div class="map-container">
+            <div id="map" class="map"></div>
+        </div>
+
+        @if (!string.IsNullOrEmpty(userName))
+        {
+            <div class="user-info">
+                <span>Sharing as: <strong>@userName</strong></span>
+            </div>
+        }
+        else
+        {
+            <div class="name-prompt">
+                <input @bind="newUserName" placeholder="Enter your name to share location" />
+                <button class="btn btn-sm btn-primary" @onclick="SetUserName">Set Name</button>
+            </div>
+        }
+
+        @if (locations.Any())
+        {
+            <div class="locations-panel">
+                <h3>Participants (@locations.GroupBy(l => l.UserName).Count())</h3>
+                @foreach (var group in locations.GroupBy(l => l.UserName))
+                {
+                    var latest = group.OrderByDescending(l => l.Timestamp).First();
+                    <div class="participant">
+                        <span class="participant-name">@latest.UserName</span>
+                        <span class="participant-coords">@latest.Latitude.ToString("F5"), @latest.Longitude.ToString("F5")</span>
+                        <span class="participant-time">@latest.Timestamp.ToLocalTime().ToString("HH:mm:ss")</span>
+                    </div>
+                }
+            </div>
+        }
+
+        @if (!string.IsNullOrEmpty(errorMessage))
+        {
+            <div class="error-bar">@errorMessage</div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public string SessionId { get; set; } = "";
+
+    private SessionResponse? session;
+    private List<LocationEntryResponse> locations = [];
+    private string? userName;
+    private string newUserName = "";
+    private bool isLoading = true;
+    private bool isSendingLocation;
+    private bool copied;
+    private string? errorMessage;
+    private System.Threading.Timer? refreshTimer;
+    private bool mapInitialized;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await LoadSession();
+            refreshTimer = new System.Threading.Timer(async _ =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    await RefreshLocations();
+                    StateHasChanged();
+                });
+            }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        }
+
+        if (session is not null && !mapInitialized)
+        {
+            await Task.Delay(100);
+            await InitializeMap();
+            mapInitialized = true;
+        }
+    }
+
+    private async Task LoadSession()
+    {
+        try
+        {
+            var result = await ApiClient.GetSessionAsync(SessionId);
+            if (result?.Success == true && result.Data is not null)
+            {
+                session = result.Data;
+                locations = result.Data.Locations;
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to load session: {ex.Message}";
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RefreshLocations()
+    {
+        try
+        {
+            var result = await ApiClient.GetLocationsAsync(SessionId);
+            if (result?.Success == true && result.Data is not null)
+            {
+                locations = result.Data;
+                await UpdateMapMarkers();
+            }
+        }
+        catch { /* Silently retry on next interval */ }
+    }
+
+    private async Task InitializeMap()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("mapInterop.initialize", "map");
+            await UpdateMapMarkers();
+        }
+        catch { /* Map JS not loaded yet, will retry */ }
+    }
+
+    private async Task UpdateMapMarkers()
+    {
+        try
+        {
+            var latestPerUser = locations
+                .GroupBy(l => l.UserName)
+                .Select(g => g.OrderByDescending(l => l.Timestamp).First())
+                .ToList();
+
+            await JS.InvokeVoidAsync("mapInterop.updateMarkers", latestPerUser);
+        }
+        catch { }
+    }
+
+    private async Task SendMyLocation()
+    {
+        if (string.IsNullOrEmpty(userName))
+        {
+            errorMessage = "Please set your name first.";
+            return;
+        }
+
+        isSendingLocation = true;
+        errorMessage = null;
+
+        try
+        {
+            var position = await JS.InvokeAsync<GeolocationResult>("mapInterop.getCurrentPosition");
+            if (position is not null)
+            {
+                var request = new UpdateLocationRequest(userName, position.Latitude, position.Longitude, position.Accuracy);
+                var result = await ApiClient.UpdateLocationAsync(SessionId, request);
+                if (result?.Success != true)
+                {
+                    errorMessage = result?.Error ?? "Failed to send location.";
+                }
+                else
+                {
+                    await RefreshLocations();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Could not get location: {ex.Message}";
+        }
+        finally
+        {
+            isSendingLocation = false;
+        }
+    }
+
+    private async Task CopyShareLink()
+    {
+        if (session is null) return;
+        var link = $"{Navigation.BaseUri}session/{session.Id}?token={session.Token}";
+        await JS.InvokeVoidAsync("navigator.clipboard.writeText", link);
+        copied = true;
+        StateHasChanged();
+        await Task.Delay(2000);
+        copied = false;
+        StateHasChanged();
+    }
+
+    private void SetUserName()
+    {
+        if (!string.IsNullOrWhiteSpace(newUserName))
+            userName = newUserName.Trim();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (refreshTimer is not null)
+            await refreshTimer.DisposeAsync();
+    }
+
+    private record GeolocationResult(double Latitude, double Longitude, double? Accuracy);
+}

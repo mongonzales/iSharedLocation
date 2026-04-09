@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/iSharedLocation.Api/iSharedLocation.Api.csproj" />
+    <Project Path="src/iSharedLocation.Shared/iSharedLocation.Shared.csproj" />
+    <Project Path="src/iSharedLocation.Web/iSharedLocation.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/iSharedLocation.Api.Tests/iSharedLocation.Api.Tests.csproj" />
+    <Project Path="tests/iSharedLocation.Web.Tests/iSharedLocation.Web.Tests.csproj" />
+  </Folder>
+</Solution>
